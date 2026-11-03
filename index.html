@@ -1841,7 +1841,8 @@
   // ── Sync rows from DOM ────────────────────────────────────────────────────
   function syncRows() {
     rows    = Array.from(document.querySelectorAll('#holdings-list .holding-card[data-ticker]'));
-    tickers = rows.map(r => r.dataset.ticker);
+    // Symbols to quote: a double pick's legs share one (card.dataset.quote).
+    tickers = [...new Set(rows.map(r => r.dataset.quote || r.dataset.ticker))];
     const total = rows.reduce((s, r) => s + parseFloat(r.dataset.cost), 0) + _syncedAlphaPicksClosedInvested;
     document.getElementById('stat-total-invested').textContent = `$${fmtD(total)}`;
     syncBellStates();
@@ -2052,6 +2053,9 @@
     const card = document.createElement('div');
     card.className      = 'holding-card';
     card.dataset.ticker = pos.ticker;
+    // Double pick (desktop alphapicks_pick_legs, 2026-11-03): each leg is its own card keyed by
+    // its leg key (MU#2) and priced by quoteSymbol (MU). Plain positions: quote = ticker.
+    card.dataset.quote  = pos.quoteSymbol || pos.ticker;
     card.dataset.shares = pos.shares;
     card.dataset.cost   = pos.cost;
     // Total capital ever deployed, shipped from desktop's loadIRRData -- the stable G/L%
@@ -2068,7 +2072,7 @@
       <div class="card-top">
         <div class="card-left">
           <div class="card-ticker-row">
-            <span class="ticker-badge">${pos.ticker}</span>
+            <span class="ticker-badge">${pos.legLabel || pos.ticker}</span>
             <span class="company-name">${pos.company}</span>
           </div>
           <div class="card-meta">
@@ -3075,7 +3079,7 @@
     // Pre-seed totalValue (and dayChange via synced dayPct) for any ticker FMP didn't return,
     // so the portfolio total and daily change are never partial.
     rows.forEach(row => {
-      if (quoteMap[row.dataset.ticker]) return; // will be counted in live loop
+      if (quoteMap[row.dataset.quote || row.dataset.ticker]) return; // will be counted in live loop
       const fb = parseFloat(row.dataset.currentPrice);
       if (!(fb > 0)) return;
       const fbShares = parseFloat(row.dataset.shares);
@@ -3113,7 +3117,7 @@
     const snapshotFresh = _snapAge < SNAP_FRESH_MS;
 
     rows.forEach(row => {
-      const ticker = row.dataset.ticker;
+      const ticker = row.dataset.quote || row.dataset.ticker;   // the quote symbol (MU for MU#2)
       const shares = parseFloat(row.dataset.shares);
       const cost   = parseFloat(row.dataset.cost);
       const q      = quoteMap[ticker];
