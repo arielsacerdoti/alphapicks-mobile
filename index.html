@@ -1272,6 +1272,11 @@
     _syncedAlphaPicksSpySimRet  = data.alphaPicksSpySimpleRet ?? null;
     _syncedAlphaPicksHasClosed  = !!data.alphaPicksHasClosedPositions;
 
+    // USD/ILS (2026-11-04): the engine's snapshot carries it ({ rate, prevClose, pct, asOf,
+    // fetchedAt[, stale] }), fetched server-side every cycle. Show it now; fetchUsdIls() still
+    // tries its own live fetch and falls back to this when that fails.
+    if (data.usdIls && data.usdIls.rate) { _snapUsdIls = data.usdIls; renderUsdIls(data.usdIls, !!data.usdIls.stale); }
+
     // S&P header chip — replicate desktop value verbatim
     if (data.spyChipText) {
       const spyEl    = document.getElementById('spy-pct-box');
@@ -2848,35 +2853,49 @@
     });
   }
 
+  // USD/ILS chip (2026-11-04). range=1d (53 KB, ~0.4 s via the home proxy): the old range=5d
+  // 1-minute chart was 505 KB and took 5-15 s, so with this page's 4 s per-attempt timeout the
+  // proxy attempt timed out, the direct fetch is CORS-blocked (Yahoo sends no CORS header), and
+  // only public proxies were left. % = vs the previous session's close (meta.previousClose; the 5d
+  // chartPreviousClose was five sessions back). Fallbacks, newest first: the engine snapshot's
+  // usdIls, then this phone's own last good rate -- shown greyed with its time.
+  let _snapUsdIls = null;
+  function renderUsdIls(fx, stale) {
+    const el = document.getElementById('usdils-box');
+    if (!el) return;
+    const pctStr = fx.pct != null ? ` (${fx.pct >= 0 ? '+' : ''}${fx.pct.toFixed(2)}%)` : '';
+    el.textContent = `${fx.rate.toFixed(2)}${pctStr}`;
+    el.style.color = stale || fx.pct == null ? '#8b949e' : fx.pct >= 0 ? '#3fb950' : '#ff7b72';
+    el.title = `USD/ILS — ${new Date(fx.asOf || fx.fetchedAt || fx.ts || Date.now()).toLocaleString()}${stale ? ' (last known)' : ''}`;
+  }
   async function fetchUsdIls() {
-    const el  = document.getElementById('usdils-box');
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/USDILS%3DX?interval=1m&range=5d&formatted=false&_cb=${Date.now()}`;
-    const data = await fetchJSON(url);
-    const result = data?.chart?.result?.[0];
-    let rate = null, prev = null;
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/USDILS%3DX?interval=1m&range=1d&formatted=false&_cb=${Date.now()}`;
+    const result = (await fetchJSON(url))?.chart?.result?.[0];
+    let rate = null;
     if (result) {
       const closes = result.indicators?.quote?.[0]?.close ?? [];
       for (let i = closes.length - 1; i >= 0; i--) {
         if (closes[i] != null && closes[i] > 1) { rate = closes[i]; break; }
       }
       if (!rate) rate = result.meta?.regularMarketPrice ?? null;
-      prev = result.meta?.chartPreviousClose ?? null;
     }
     if (rate) {
-      // Cache the good rate
-      localStorage.setItem('usdils_cache', JSON.stringify({ rate, prev, ts: Date.now() }));
-    } else {
-      // Fall back to cached rate
-      try {
-        const cached = JSON.parse(localStorage.getItem('usdils_cache') || 'null');
-        if (cached?.rate) { rate = cached.rate; prev = cached.prev; }
-      } catch {}
+      const prevClose = result.meta?.previousClose ?? result.meta?.chartPreviousClose ?? null;
+      const fx = { rate, prevClose, pct: prevClose ? (rate - prevClose) / prevClose * 100 : null,
+                   asOf: result.meta?.regularMarketTime ? result.meta.regularMarketTime * 1000 : Date.now() };
+      try { localStorage.setItem('usdils_cache', JSON.stringify({ ...fx, ts: Date.now() })); } catch {}
+      renderUsdIls(fx, false);
+      return;
     }
-    if (!rate) { el.textContent = '—'; el.style.color = '#8b949e'; return; }
-    const pct    = prev ? (rate - prev) / prev * 100 : null;
-    const pctStr = pct != null ? ` (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)` : '';
-    el.textContent = `${rate.toFixed(2)}${pctStr}`;
-    el.style.color  = pct == null ? '#8b949e' : pct >= 0 ? '#3fb950' : '#ff7b72';
+    // Fetch failed: the newer of the engine snapshot's rate and this phone's cache.
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem('usdils_cache') || 'null'); } catch {}
+    if (cached?.rate && cached.pct == null && cached.prev) cached.pct = (cached.rate - cached.prev) / cached.prev * 100;  // older cache shape
+    const t = x => (x && (x.fetchedAt || x.ts || x.asOf)) || 0;
+    const best = [_snapUsdIls, cached].filter(x => x?.rate).sort((a, b) => t(b) - t(a))[0];
+    if (best) { renderUsdIls(best, best === cached || !!best.stale); return; }
+    const el = document.getElementById('usdils-box');
+    if (el) { el.textContent = '—'; el.style.color = '#8b949e'; }
   }
 
   // ── Live price refresh for Brokerage + IRA cards ─────────────────────────
