@@ -215,6 +215,16 @@
       padding: 0.1rem 0.3rem; border-radius: 3px;
       background: #21262d; color: #8b949e; margin-left: 0.25rem;
     }
+    /* Out-of-hours trade (PRE / AH / ON): tinted so it reads as a live quote, not a close. */
+    .market-label.ext   { background: #1f2a3a; color: #79c0ff; }
+    /* Header: which market session the prices are from (engine snapshot, 2026-11-05). */
+    .session-label {
+      display: inline-block; font-size: 0.62rem; font-weight: 700; white-space: nowrap;
+      padding: 0.1rem 0.4rem; border-radius: 8px; margin-left: 0.35rem;
+      background: #1f2a3a; color: #79c0ff;
+    }
+    .session-label.closed { background: #21262d; color: #8b949e; }
+    .session-label.open   { background: #12261a; color: #3fb950; }
 
     .num { display: none; }
 
@@ -379,6 +389,7 @@
       <div class="refresh-top">
         <div class="pulse loading" id="pulse"></div>
         <span class="refresh-label" id="refresh-label">Loading…</span>
+        <span class="session-label" id="session-label" style="display:none"></span>
         <button class="refresh-btn" id="refresh-btn" onclick="syncAndRefresh()" disabled>↻</button>
         <span class="mode-badge" id="mode-badge" style="display:none">…</span>
       </div>
@@ -1276,6 +1287,8 @@
     // fetchedAt[, stale] }), fetched server-side every cycle. Show it now; fetchUsdIls() still
     // tries its own live fetch and falls back to this when that fails.
     if (data.usdIls && data.usdIls.rate) { _snapUsdIls = data.usdIls; renderUsdIls(data.usdIls, !!data.usdIls.stale); }
+    _snapIsEngine = !!data.sessionLabel;
+    renderSessionLabel(data);
 
     // S&P header chip — replicate desktop value verbatim
     if (data.spyChipText) {
@@ -1308,7 +1321,7 @@
     // Render QG&I tab — reuse renderAccountCards; map Alpha-Picks-style fields → account-card fields.
     if (data.qgiPositions?.length) {
       const qgiCards = data.qgiPositions.map(p => ({
-        symbol: p.ticker, company: p.company, shares: p.shares,
+        symbol: p.ticker, company: p.company, shares: p.shares, priceTag: p.priceTag, priceTime: p.priceTime,
         mktVal: p.mktVal, costBasis: p.cost, grossBuys: p.grossBuys, currentPrice: p.currentPrice,
         dayPct: p.dayPct, date: p.date, flows: p.flows, irrRate: null,
       }));
@@ -1445,7 +1458,7 @@
           </div>
           <div class="card-right">
             <span class="day-chg" style="color:${dayChgColor}">${dayChgText}</span>
-            <span class="cur-price" style="color:${priceColor}">$${fmtPrice(displayPrice)}${pos.priceTag ? ` <span class="market-label">${pos.priceTag}</span>` : ''}</span>
+            <span class="cur-price" style="color:${priceColor}">$${fmtPrice(displayPrice)}${priceTagHTML(pos.priceTag, pos.priceTime)}</span>
           </div>
         </div>
         <div class="card-bot">
@@ -2061,6 +2074,8 @@
     // Double pick (desktop alphapicks_pick_legs, 2026-11-03): each leg is its own card keyed by
     // its leg key (MU#2) and priced by quoteSymbol (MU). Plain positions: quote = ticker.
     card.dataset.quote  = pos.quoteSymbol || pos.ticker;
+    if (pos.priceTag)  card.dataset.priceTag  = pos.priceTag;
+    if (pos.priceTime) card.dataset.priceTime = pos.priceTime;
     card.dataset.shares = pos.shares;
     card.dataset.cost   = pos.cost;
     // Total capital ever deployed, shipped from desktop's loadIRRData -- the stable G/L%
@@ -2859,7 +2874,29 @@
   // only public proxies were left. % = vs the previous session's close (meta.previousClose; the 5d
   // chartPreviousClose was five sessions back). Fallbacks, newest first: the engine snapshot's
   // usdIls, then this phone's own last good rate -- shown greyed with its time.
-  let _snapUsdIls = null;
+  var _snapUsdIls = null;     // var: set by the sync render, which can run before this line
+  // Session labels (2026-11-05). The engine snapshot says which session its prices are from
+  // (sessionLabel) and, per row, priceTag 'PRE' | 'AH' | 'ON' (an out-of-hours trade, its time in
+  // priceTime) or 'Close' (no trade since the last regular close). _snapIsEngine: the snapshot
+  // carries them; otherwise (server fallback rebuild, older snapshot) the old PRE/AH inference.
+  var _snapIsEngine = false;
+  const TAG_TEXT = { PRE: 'Pre-market trade', AH: 'After-hours trade', ON: 'Overnight trade', Close: 'Last regular close (no trade since)' };
+  function priceTagHTML(tag, timeMs) {
+    if (!tag) return '';
+    const when = timeMs ? ` · ${new Date(timeMs).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+    const cls = tag === 'Close' ? 'market-label' : 'market-label ext';
+    return ` <span class="${cls}" title="${TAG_TEXT[tag] || tag}${when}">${tag}</span>`;
+  }
+  function renderSessionLabel(data) {
+    const el = document.getElementById('session-label');
+    if (!el) return;
+    if (!data?.sessionLabel) { el.style.display = 'none'; return; }
+    el.textContent = data.sessionLabel;
+    el.className = 'session-label' + (/^Market closed/.test(data.sessionLabel) ? ' closed' : data.sessionLabel === 'Market open' ? ' open' : '');
+    el.title = `Prices as of ${new Date(data.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+      + (data.sessionLabel === 'Market open' ? '' : ' — out-of-hours quotes are current trades, not the previous close');
+    el.style.display = '';
+  }
   function renderUsdIls(fx, stale) {
     const el = document.getElementById('usdils-box');
     if (!el) return;
@@ -2975,7 +3012,10 @@
       }
     }
 
+    const _engFresh = _snapIsEngine && (Date.now() - (parseInt(document.body.dataset.syncTs || '0') || 0)) < 10 * 60 * 1000;
     const patchPos = positions => positions.map(pos => {
+      // A fresh engine snapshot wins (price, day % and session tag), as on the Alpha Picks cards.
+      if (_engFresh) return pos;
       const q = qMap[pos.symbol];
       if (!q) return pos;
       // postMarketPrice checked on field presence alone (not gated to isPost) so the frozen
@@ -3164,10 +3204,15 @@
       // The snapshot ships no PRE/AH label, so infer one: outside regular hours a
       // synced price that differs from the regular-session reference means the
       // desktop saw a trade we could not.
+      // Engine snapshot: its own per-row tag (PRE / AH / ON / Close). Otherwise infer one: outside
+      // regular hours a synced price that differs from the regular-session reference means the
+      // desktop saw a trade we could not.
       const priceTag = !useSync ? localTag
+        : _snapIsEngine ? (row.dataset.priceTag || null)
         : (q.regularMarketPrice && Math.abs(_syncPx - q.regularMarketPrice) > 1e-9)
           ? (q.state === 'PRE' ? 'PRE' : q.state === 'POST' || q.state === 'CLOSED' ? 'AH' : null)
           : null;
+      const priceTime = useSync && _snapIsEngine ? (parseInt(row.dataset.priceTime || '0') || null) : null;
       if (!price) return;
 
       const prevPrice = parseFloat(row.querySelector('.cur-price').innerText.replace(/[^0-9.]/g, '')) || 0;
@@ -3206,7 +3251,7 @@
       }
       // Share price (below %, smaller) + PRE/AH label
       const priceEl = row.querySelector('.cur-price');
-      priceEl.innerHTML = `$${fmtPrice(price)}${priceTag ? ` <span class="market-label">${priceTag}</span>` : ''}`;
+      priceEl.innerHTML = `$${fmtPrice(price)}${priceTagHTML(priceTag, priceTime)}`;
       priceEl.style.color = priceColor;
       // Position value (bot-left)
       const valCell = row.querySelector('.cur-value');
