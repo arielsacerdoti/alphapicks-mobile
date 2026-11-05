@@ -2154,7 +2154,14 @@
         if (years > 0) {
           const irr = Math.pow(value / pos.cost, 1 / years) - 1;
           const iEl = card.querySelector('.irr-val');
-          if (iEl) { iEl.textContent = `${(irr * 100).toFixed(1)}%`; iEl.style.color = irr >= 0.1 ? '#3fb950' : irr >= 0.05 ? '#e3b341' : '#f85149'; }
+          // Same labels as the price loop: Too new (< 1 day), HIGH above +1000%, LOW at -99% or worse.
+          const ip = irr * 100, tooNew = years < 1 / 365;
+          if (iEl) {
+            iEl.textContent = tooNew ? 'Too new' : ip > 1000 ? 'HIGH' : ip <= -99 ? 'LOW' : `${ip.toFixed(1)}%`;
+            iEl.style.color = tooNew || ip <= -99 ? '#8b949e' : irr >= 0.1 ? '#3fb950' : irr >= 0.05 ? '#e3b341' : '#f85149';
+            iEl.title = tooNew ? 'Bought less than a day ago — an annualized rate would be meaningless this early'
+                      : ip <= -99 ? 'Annualized from a short holding; not meaningful yet' : '';
+          }
         }
       }
       card.dataset.currentPrice = price;
