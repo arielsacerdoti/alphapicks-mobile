@@ -1420,10 +1420,13 @@
       // by the desktop (pos.flows), appending our own LIVE terminal so the rate reflects the
       // mobile-fetched price. Falls back to the desktop-shipped rate, then to a CAGR estimate.
       const posDate = pos.date || MOBILE_BUY_DATES[pos.symbol] || '';
+      // HIGH above +1000%, LOW at -99% or worse (grey): an annualised rate can't go below -100%,
+      // so a quick loss on a days-old position never reached a -1000% cap (2026-11-05, desktop
+      // engine.js irrLabel).
       const fmtIrr = (irrPct) => ({
-        text:  irrPct > 1000 ? 'HIGH' : irrPct < -1000 ? 'LOW'
+        text:  irrPct > 1000 ? 'HIGH' : irrPct <= -99 ? 'LOW'
              : `${irrPct >= 0 ? '+' : ''}${irrPct.toFixed(1)}%`,
-        color: irrPct >= 10 ? '#3fb950' : irrPct >= 5 ? '#e3b341' : '#ff7b72',
+        color: irrPct <= -99 ? '#8b949e' : irrPct >= 10 ? '#3fb950' : irrPct >= 5 ? '#e3b341' : '#ff7b72',
       });
       let irrText = '—', irrColor = '#8b949e';
       const flowRate = irrFromFlows(pos.flows, mktVal);
@@ -1472,7 +1475,7 @@
           </div>
           <div class="card-bot-right">
             <span class="bot-label">IRR</span>
-            <span class="irr-val" style="color:${irrColor}">${irrText}</span>
+            <span class="irr-val" style="color:${irrColor}"${irrText === 'LOW' ? ' title="Annualized from a short holding; not meaningful yet"' : ''}>${irrText}</span>
           </div>
         </div>`;
       list.appendChild(card);
@@ -3287,8 +3290,10 @@
             irrEl.style.color = '#8b949e';
             irrEl.title = 'Bought less than a day ago — an annualized rate would be meaningless this early';
           } else if (irrPct != null) {
-            irrEl.textContent = irrPct > 1000 ? 'HIGH' : irrPct < -1000 ? 'LOW' : `${irrPct >= 0 ? '+' : ''}${irrPct.toFixed(1)}%`;
-            irrEl.style.color = irrPct >= 10 ? '#3fb950' : irrPct >= 5 ? '#e3b341' : '#ff7b72';
+            // LOW at -99% or worse, grey (see fmtIrr above).
+            irrEl.textContent = irrPct > 1000 ? 'HIGH' : irrPct <= -99 ? 'LOW' : `${irrPct >= 0 ? '+' : ''}${irrPct.toFixed(1)}%`;
+            irrEl.style.color = irrPct <= -99 ? '#8b949e' : irrPct >= 10 ? '#3fb950' : irrPct >= 5 ? '#e3b341' : '#ff7b72';
+            irrEl.title = irrPct <= -99 ? 'Annualized from a short holding; not meaningful yet' : '';
           }
         }
       }
