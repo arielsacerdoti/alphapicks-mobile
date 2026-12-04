@@ -2901,10 +2901,25 @@
     const el = document.getElementById('session-label');
     if (!el) return;
     if (!data?.sessionLabel) { el.style.display = 'none'; return; }
-    el.textContent = data.sessionLabel;
-    el.className = 'session-label' + (/^Market closed/.test(data.sessionLabel) ? ' closed' : data.sessionLabel === 'Market open' ? ' open' : '');
-    el.title = `Prices as of ${new Date(data.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-      + (data.sessionLabel === 'Market open' ? '' : ' — out-of-hours quotes are current trades, not the previous close');
+    // Stale snapshot (2026-12-04): the label is the snapshot's own, computed when it was written.
+    // When the PC stops writing (watchdog paused on battery, laptop asleep) an 08:34 "Pre-market"
+    // kept showing at 12:34 with the market open. Past 10 min (same threshold as SNAP_FRESH_MS)
+    // show the label for NOW from the ET clock, plus the snapshot's time. Same thresholds as
+    // engine.js sessionLabel, minus its holiday list (the phone has none).
+    const asOf  = new Date(data.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const stale = data.ts && Date.now() - data.ts > 10 * 60 * 1000;
+    let label = data.sessionLabel;
+    if (stale) {
+      const et = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+      const m  = et.getHours() * 60 + et.getMinutes();
+      label = (et.getDay() === 0 || et.getDay() === 6) ? 'Market closed · last close'
+            : m < 240 ? 'Overnight' : m < 570 ? 'Pre-market' : m < 960 ? 'Market open'
+            : m < 1200 ? 'After hours' : 'Overnight';
+    }
+    el.textContent = stale ? `${label} · data ${asOf}` : label;
+    el.className = 'session-label' + (/^Market closed/.test(label) ? ' closed' : label === 'Market open' ? ' open' : '');
+    el.title = (stale ? `PC snapshot is from ${asOf} — PC not updating` : `Prices as of ${asOf}`)
+      + (label === 'Market open' ? '' : ' — out-of-hours quotes are current trades, not the previous close');
     el.style.display = '';
   }
   function renderUsdIls(fx, stale) {
