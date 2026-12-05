@@ -31,12 +31,12 @@
     .header-row {
       display: flex; align-items: center; justify-content: space-between;
     }
-    .header-title { display: flex; flex-direction: column; }
+    .header-title { display: flex; flex-direction: column; min-width: 0; }
     .portfolio-label {
       font-size: 0.62rem; font-weight: 600; letter-spacing: 0.12em;
       text-transform: uppercase; color: #58a6ff; margin-bottom: 0.15rem;
     }
-    h1 { font-size: 1.2rem; font-weight: 700; color: #f0f6fc; }
+    h1 { font-size: 1.2rem; font-weight: 700; color: #f0f6fc; white-space: nowrap; }
     .as-of { font-size: 0.68rem; color: #8b949e; margin-top: 0.1rem; }
     .mode-badge {
       display: inline-block; font-size: 0.58rem; font-weight: 700;
@@ -53,8 +53,9 @@
     .header-meta-row { display: flex; align-items: center; justify-content: space-between;
                        margin-top: 0.35rem; }
     /* was nowrap: fine for 2 items (S&P, ₪), but a 3rd (Nasdaq) risks overflow on narrow phones */
+    /* Chips get the full width on their own row (2026-12-05); Rev. moved under the title. */
     .market-row      { display: flex; align-items: center; gap: 0.4rem; font-size: 0.68rem;
-                       flex-wrap: wrap; justify-content: flex-end; }
+                       flex-wrap: wrap; justify-content: flex-start; width: 100%; }
     .market-item    { display: flex; align-items: center; gap: 0.22rem;
                       background: #1c2128; border: 1px solid #444c56;
                       border-radius: 6px; padding: 0.18rem 0.5rem; }
@@ -219,8 +220,8 @@
     .market-label.ext   { background: #1f2a3a; color: #79c0ff; }
     /* Header: which market session the prices are from (engine snapshot, 2026-11-05). */
     .session-label {
-      display: inline-block; font-size: 0.62rem; font-weight: 700; white-space: nowrap;
-      padding: 0.1rem 0.4rem; border-radius: 8px; margin-left: 0.35rem;
+      display: inline-block; font-size: 0.62rem; font-weight: 700; white-space: normal;
+      padding: 0.1rem 0.4rem; border-radius: 8px; margin-top: 0.35rem; max-width: 100%;
       background: #1f2a3a; color: #79c0ff;
     }
     .session-label.closed { background: #21262d; color: #8b949e; }
@@ -383,26 +384,28 @@
     <div class="header-title">
       <div class="portfolio-label">Seeking Alpha</div>
       <h1 id="page-title">Alpha Picks</h1>
+      <div class="as-of">Rev. <span id="revision-date"></span>
+        <!-- Populated later, after REVISION_DATE is declared -- see that constant's comment.
+             document.lastModified was never actually meaningful here: this page is served
+             with no Last-Modified header locally (so it defaulted to "now", not the real edit
+             date) and GitHub Pages' CDN value for it is not something we control or can trust
+             either. Confirmed 2026-08-10. -->
+      </div>
       <span id="demo-badge" style="display:none;background:#f0883e;color:#000;padding:2px 8px;border-radius:8px;font-size:0.65rem;font-weight:700;letter-spacing:.04em" title="Demo mode — tap title 5× to exit">🎭 DEMO</span>
     </div>
     <div class="refresh-status">
       <div class="refresh-top">
         <div class="pulse loading" id="pulse"></div>
         <span class="refresh-label" id="refresh-label">Loading…</span>
-        <span class="session-label" id="session-label" style="display:none"></span>
         <button class="refresh-btn" id="refresh-btn" onclick="syncAndRefresh()" disabled>↻</button>
         <span class="mode-badge" id="mode-badge" style="display:none">…</span>
       </div>
     </div>
   </div>
+  <!-- Own row since 2026-12-05: the longer stale text ("· positions as of Dec 4 05:39") sat
+       in refresh-top and squeezed "Alpha Picks" onto two lines. -->
+  <div class="session-row"><span class="session-label" id="session-label" style="display:none"></span></div>
   <div class="header-meta-row">
-    <div class="as-of">Rev. <span id="revision-date"></span>
-      <!-- Populated later, after REVISION_DATE is declared -- see that constant's comment.
-           document.lastModified was never actually meaningful here: this page is served
-           with no Last-Modified header locally (so it defaulted to "now", not the real edit
-           date) and GitHub Pages' CDN value for it is not something we control or can trust
-           either. Confirmed 2026-08-10. -->
-    </div>
     <div class="market-row">
       <span class="market-item">
         <span class="market-lbl" id="spy-chip-label">S&amp;P</span>
