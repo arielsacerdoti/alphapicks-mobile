@@ -1304,14 +1304,14 @@
     if (data.spyChipText) {
       const spyEl    = document.getElementById('spy-pct-box');
       const labelEl  = document.getElementById('spy-chip-label');
-      if (spyEl)   { spyEl.textContent = data.spyChipText; spyEl.style.color = data.spyChipColor || '#8b949e'; }
+      if (spyEl)   { spyEl.textContent = data.spyChipText; spyEl.style.color = data.spyChipColor || '#8b949e'; spyEl.title = ''; }
       if (labelEl && data.spyChipLabel) labelEl.textContent = data.spyChipLabel;
     }
 
     // Nasdaq header chip — same pattern as S&P, replicate desktop value verbatim
     if (data.nasdaqChipText) {
       const nasdaqEl = document.getElementById('nasdaq-pct-box');
-      if (nasdaqEl) { nasdaqEl.textContent = data.nasdaqChipText; nasdaqEl.style.color = data.nasdaqChipColor || '#8b949e'; }
+      if (nasdaqEl) { nasdaqEl.textContent = data.nasdaqChipText; nasdaqEl.style.color = data.nasdaqChipColor || '#8b949e'; nasdaqEl.title = ''; }
     }
 
     // Render Brokerage tab
@@ -2669,108 +2669,75 @@
     };
   }
 
-  async function fetchSpyBox() {
-    const el        = document.getElementById('spy-pct-box');
-    const chipLabel = document.getElementById('spy-chip-label');
-    const session   = getSessionFromClock();
-
-    // ── During REGULAR session: use SPY live price (Schwab primary, Yahoo/FMP backup) ──
+  // S&P / Nasdaq header chips (2026-12-07). The PC engine now computes both every cycle (SPY/QQQ
+  // in market hours, ES=F/NQ=F vs the previous CME settle otherwise) and ships them in the
+  // snapshot, so while that snapshot is fresh (<10 min) it is shown as is. When it is stale (PC
+  // asleep or off), this phone fetches them itself: market hours = SPY / QQQ day % via Schwab
+  // (home) or Finnhub (away; free key, answers cross-origin), with Yahoo/FMP behind for S&P;
+  // outside market hours the futures can only come through the home server's Yahoo proxy, so
+  // away from home the snapshot's value stays, greyed, with its time in the tooltip.
+  // (Before: Nasdaq had no live path at all, and S&P went through Yahoo, which github.io cannot
+  // reach, so on Dec 7 both chips showed Sunday 18:04's futures move all morning.)
+  const _INDEX_CHIPS = [
+    { el: 'spy-pct-box',    etf: 'SPY', fut: 'ES%3DF', regLbl: 'S&P 500', futLbl: 'S&P FUT', labelEl: 'spy-chip-label' },
+    { el: 'nasdaq-pct-box', etf: 'QQQ', fut: 'NQ%3DF' },
+  ];
+  async function _indexChipLive(c, session) {
     if (session === 'REGULAR') {
-      if (chipLabel) chipLabel.textContent = 'S&P 500';
-      const swQuote = (await fetchSchwabQuotesBatched(['SPY'])).SPY;
-      if (swQuote?.regularMarketChangePercent != null) {
-        const pct = swQuote.regularMarketChangePercent;
-        el.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-        el.style.color  = pct >= 0 ? '#3fb950' : '#ff7b72';
-        return;
-      }
-      const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/SPY?interval=1d&range=5d&formatted=false&_cb=${Date.now()}`;
-      const data = await fetchJSON(yUrl);
-      const res  = data?.chart?.result?.[0];
-      const price = res?.meta?.regularMarketPrice;
-      // Use regularMarketPreviousClose first; fall back to last completed daily candle
-      let prev = res?.meta?.regularMarketPreviousClose ?? null;
-      if (!prev) {
-        const ts = res?.timestamp ?? [], cs = res?.indicators?.quote?.[0]?.close ?? [];
-        const cutoff = Date.now() - 4 * 3600 * 1000;
-        for (let i = ts.length - 1; i >= 0; i--) { if (ts[i] * 1000 < cutoff && cs[i] != null) { prev = cs[i]; break; } }
-      }
-      if (price && prev) {
-        const pct = (price - prev) / prev * 100;
-        el.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-        el.style.color  = pct >= 0 ? '#3fb950' : '#ff7b72';
-        return;
-      }
-      // FMP backup — Yahoo missed; still within REGULAR hours so FMP is allowed.
+      const sw = (await fetchSchwabQuotesBatched([c.etf]))[c.etf];
+      if (sw?.regularMarketChangePercent != null) return { pct: sw.regularMarketChangePercent, tag: '' };
+      const fh = await fetchFinnhubQuote(c.etf);
+      if (fh?.regularMarketChangePercent != null) return { pct: fh.regularMarketChangePercent, tag: '' };
+      if (c.etf !== 'SPY') return null;
       const fmpQ = await fetchFMPQuote('SPY');
-      if (fmpQ?.price && fmpQ?.previousClose) {
-        const pct = (fmpQ.price - fmpQ.previousClose) / fmpQ.previousClose * 100;
-        el.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-        el.style.color  = pct >= 0 ? '#3fb950' : '#ff7b72';
-        logFmpUsage(['SPY'], 'spybox-mobile-fallback');
+      if (fmpQ?.price && fmpQ?.previousClose) { logFmpUsage(['SPY'], 'spybox-mobile-fallback'); return { pct: (fmpQ.price - fmpQ.previousClose) / fmpQ.previousClose * 100, tag: '' }; }
+      return null;
+    }
+    // PRE / POST / CLOSED: futures, home server only (Yahoo is CORS-blocked from github.io).
+    if (!HOME_MODE) return null;
+    let d = null;
+    try {
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${c.fut}?interval=1m&range=5d&formatted=false&_cb=${Date.now()}`;
+      const r = await fetch(`${HOME_SERVER}/proxy?url=${encodeURIComponent(url)}`, { cache: 'no-store' });
+      if (r.ok) d = (await r.json())?.chart?.result?.[0];
+    } catch {}
+    if (!d) return null;
+    const ts = d.timestamp ?? [], cs = d.indicators?.quote?.[0]?.close ?? [];
+    let price = null;
+    for (let i = cs.length - 1; i >= 0; i--) if (cs[i] != null) { price = cs[i]; break; }
+    // Previous CME settle: latest 4:10-4:25 PM ET bar at least 30 min old (the engine also
+    // handles early-close days; this fallback only runs when its snapshot is stale).
+    let prev = null;
+    for (let i = ts.length - 1; i >= 0; i--) {
+      const ms = ts[i] * 1000;
+      if (ms > Date.now() - 30 * 60 * 1000 || cs[i] == null) continue;
+      const [h, m] = new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour12: false }).split(':').map(Number);
+      if (h % 24 === 16 && m >= 10 && m <= 25) { prev = cs[i]; break; }
+    }
+    if (!price || !prev) return null;
+    return { pct: (price - prev) / prev * 100, tag: session === 'PRE' ? ' PRE' : session === 'POST' ? ' AH' : ' FUT' };
+  }
+  async function fetchSpyBox() {   // name kept: called from fetchPrices; fills both chips
+    const snapTs = parseInt(document.body.dataset.syncTs || '0') || 0;
+    if (snapTs && Date.now() - snapTs < 10 * 60 * 1000) return;   // fresh PC snapshot already shown
+    const session = getSessionFromClock();
+    const asOf = snapTs ? new Date(snapTs).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null;
+    await Promise.all(_INDEX_CHIPS.map(async c => {
+      const el = document.getElementById(c.el);
+      if (!el) return;
+      const live = await _indexChipLive(c, session).catch(() => null);
+      if (live && isFinite(live.pct)) {
+        el.textContent = `${live.pct >= 0 ? '+' : ''}${live.pct.toFixed(2)}%${live.tag}`;
+        el.style.color = live.pct >= 0 ? '#3fb950' : '#ff7b72';
+        el.title = 'Live';
+        const lbl = c.labelEl && document.getElementById(c.labelEl);
+        if (lbl) lbl.textContent = session === 'REGULAR' ? c.regLbl : c.futLbl;
+      } else if (el.textContent.trim() !== '—') {
+        // No live source: keep the PC's last value, greyed, so it doesn't pass for current.
+        el.style.color = '#8b949e';
+        el.title = asOf ? `Last PC value (${asOf}); no live index quote available away from home outside market hours` : '';
       }
-      return;
-    }
-
-    // ── PRE / POST / CLOSED: use ES=F futures (trade ~24/7) ──────────────
-    // chartPreviousClose on a 5d-1m chart = price 5 days ago — not the CME settlement.
-    // Instead scan 1m candles for the actual 4:10–4:25 PM ET settlement candle.
-    if (chipLabel) chipLabel.textContent = 'S&P FUT';
-    const esUrl = `https://query1.finance.yahoo.com/v8/finance/chart/ES%3DF?interval=1m&range=5d&formatted=false&_cb=${Date.now()}`;
-    let esData = null;
-    // Only try the local server proxy when actually at home/reachable — in AWAY mode this
-    // would just eat a timeout before the public-proxy chain in fetchJSON takes over.
-    // (Was hardcoded to http://localhost:7843, which on a phone means the phone itself, not
-    // the desktop — always failed there regardless of HOME_MODE. HOME_SERVER is the address
-    // detectHomeMode() actually confirmed reachable.)
-    if (HOME_MODE) {
-      try {
-        const r = await fetch(`${HOME_SERVER}/proxy?url=${encodeURIComponent(esUrl)}`, { cache: 'no-store' });
-        if (r.ok) esData = await r.json();
-      } catch {}
-    }
-    if (!esData) esData = await fetchJSON(esUrl);
-    if (!esData) { el.textContent = '—'; el.style.color = '#8b949e'; return; }
-
-    const esResult  = esData.chart?.result?.[0];
-    if (!esResult)  { el.textContent = '—'; el.style.color = '#8b949e'; return; }
-
-    const esTimes   = esResult.timestamp ?? [];
-    const esCloses  = esResult.indicators?.quote?.[0]?.close ?? [];
-
-    // Live price: scan backwards for last non-null close
-    let futPrice = null;
-    for (let i = esCloses.length - 1; i >= 0; i--) {
-      if (esCloses[i] != null) { futPrice = esCloses[i]; break; }
-    }
-    if (!futPrice) futPrice = esResult.meta?.regularMarketPrice;
-    if (!futPrice) { el.textContent = '—'; el.style.color = '#8b949e'; return; }
-
-    // Previous CME settlement reference:
-    // 1) Use meta.regularMarketPreviousClose if available (most reliable)
-    // 2) Scan backwards for candle in 3:55–4:30 PM ET (wider window catches all variants)
-    let prevSettle = esResult.meta?.regularMarketPreviousClose ?? null;
-    if (!prevSettle) {
-      const thirtyMinAgo = Date.now() - 30 * 60 * 1000;
-      for (let i = esTimes.length - 1; i >= 0; i--) {
-        const tsMs = esTimes[i] * 1000;
-        if (tsMs > thirtyMinAgo) continue;
-        if (esCloses[i] == null) continue;
-        const etStr = new Date(tsMs).toLocaleString('en-US', { timeZone: 'America/New_York' });
-        const tp = etStr.match(/(\d+):(\d+):\d+\s+(AM|PM)/);
-        if (!tp) continue;
-        let h = parseInt(tp[1]), m = parseInt(tp[2]);
-        if (tp[3] === 'PM' && h !== 12) h += 12;
-        if (tp[3] === 'AM' && h === 12) h = 0;
-        if ((h === 15 && m >= 55) || (h === 16 && m <= 30)) { prevSettle = esCloses[i]; break; }
-      }
-    }
-    if (!prevSettle) { el.textContent = '—'; el.style.color = '#8b949e'; return; }
-
-    const pct   = (futPrice - prevSettle) / prevSettle * 100;
-    const label = session === 'PRE' ? ' PRE' : session === 'POST' ? ' AH' : ' FUT';
-    el.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%${label}`;
-    el.style.color  = pct >= 0 ? '#3fb950' : '#ff7b72';
+    }));
   }
 
   // ── Intraday G/L Strip ────────────────────────────────────────────────────
