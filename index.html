@@ -2322,12 +2322,21 @@
     const etStr = new Date().toLocaleString('en-US', { timeZone: 'America/New_York' });
     const et    = new Date(etStr);
     const day   = et.getDay();
-    if (day === 0 || day === 6) return 'CLOSED';
     const mins  = et.getHours() * 60 + et.getMinutes();
-    if (mins >= 120  && mins < 570)  return 'PRE';
+    // 23/5 night session (2026-12-08, same as engine.js getSession): Sun-Thu 9 PM to 4 AM ET is
+    // priced as the next day's PRE (newest trade since the close); 8-9 PM stays POST.
+    if (mins >= 1260 && day <= 4) return 'PRE';
+    if (day === 0 || day === 6) return 'CLOSED';
+    if (mins < 570)                  return 'PRE';
     if (mins >= 570  && mins < 960)  return 'REGULAR';
-    if (mins >= 960  && mins < 1200) return 'POST';
+    if (mins >= 960  && mins < 1260) return 'POST';
     return 'CLOSED';
+  }
+  // Tag for a PRE-session trade: PRE from 4 AM, ON during the night session before that.
+  function _preTag() {
+    const et = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+    const m = et.getHours() * 60 + et.getMinutes();
+    return m >= 240 && m < 570 ? 'PRE' : 'ON';
   }
 
   function normaliseQuote(q) {
@@ -2440,10 +2449,14 @@
     const stamps = result.timestamp ?? [];
     const closes = result.indicators?.quote?.[0]?.close ?? [];
     const state  = getSessionFromClock();
-    const preStartMs  = (tp.pre?.start  ?? 0) * 1000;
-    const preEndMs    = (tp.pre?.end    ?? 0) * 1000;
+    // Night session: Yahoo's periods may still be today's (ended) -- shift them a day so PRE
+    // reads today's close and this evening's after-hours trade (as engine.js, 2026-12-08).
+    const rawPostEnd = (tp.post?.end ?? 0) * 1000, nowMs = Date.now();
+    const shift = state === 'PRE' && rawPostEnd > 0 && nowMs >= rawPostEnd && nowMs < rawPostEnd + 8 * 3600000 ? 86400000 : 0;
+    const preStartMs  = (tp.pre?.start  ?? 0) * 1000 + shift;
+    const preEndMs    = (tp.pre?.end    ?? 0) * 1000 + shift;
     const postStartMs = (tp.post?.start ?? 0) * 1000;
-    const postEndMs   = (tp.post?.end   ?? 0) * 1000;
+    const postEndMs   = rawPostEnd;
     function lastCloseInPeriod(fromMs, toMs) {
       for (let i = stamps.length - 1; i >= 0; i--) {
         const tsMs = stamps[i] * 1000;
@@ -2715,7 +2728,7 @@
       if (h % 24 === 16 && m >= 10 && m <= 25) { prev = cs[i]; break; }
     }
     if (!price || !prev) return null;
-    return { pct: (price - prev) / prev * 100, tag: session === 'PRE' ? ' PRE' : session === 'POST' ? ' AH' : ' FUT' };
+    return { pct: (price - prev) / prev * 100, tag: session === 'PRE' ? ' ' + _preTag() : session === 'POST' ? ' AH' : ' FUT' };
   }
   async function fetchSpyBox() {   // name kept: called from fetchPrices; fills both chips
     const snapTs = parseInt(document.body.dataset.syncTs || '0') || 0;
@@ -3080,7 +3093,7 @@
       const price    = q.isPre && q.preMarketPrice != null ? q.preMarketPrice
                      : q.postMarketPrice != null ? q.postMarketPrice
                      : q.regularMarketPrice;
-      const priceTag = q.isPre && q.preMarketPrice != null ? 'PRE'
+      const priceTag = q.isPre && q.preMarketPrice != null ? _preTag()
                      : q.postMarketPrice != null ? 'AH' : null;
       if (!price) return pos;
       const mktVal = price * (pos.shares || 0);
@@ -3247,7 +3260,7 @@
       const localPrice = q.isPre && q.preMarketPrice  != null ? q.preMarketPrice
                        : q.postMarketPrice != null ? q.postMarketPrice
                        : q.regularMarketPrice;
-      const localTag   = q.isPre && q.preMarketPrice  != null ? 'PRE'
+      const localTag   = q.isPre && q.preMarketPrice  != null ? _preTag()
                        : q.postMarketPrice != null ? 'AH' : null;
 
       // Desktop snapshot values for this row, used together or not at all --
@@ -3269,7 +3282,7 @@
       const priceTag = !useSync ? localTag
         : _snapIsEngine ? (row.dataset.priceTag || null)
         : (q.regularMarketPrice && Math.abs(_syncPx - q.regularMarketPrice) > 1e-9)
-          ? (q.state === 'PRE' ? 'PRE' : q.state === 'POST' || q.state === 'CLOSED' ? 'AH' : null)
+          ? (q.state === 'PRE' ? _preTag() : q.state === 'POST' || q.state === 'CLOSED' ? 'AH' : null)
           : null;
       const priceTime = useSync && _snapIsEngine ? (parseInt(row.dataset.priceTime || '0') || null) : null;
       if (!price) return;
