@@ -2609,6 +2609,14 @@
       await new Promise(r => setTimeout(r, 250));
     }
   }
+  // Last Finnhub outcome, shown next to "Updated" while the PC snapshot is stale (2026-12-08:
+  // on Dec 8 the phone stayed frozen with the laptop asleep and nothing on screen said why).
+  const _fhDiag = { okAt: 0, err: null, errAt: 0 };
+  function finnhubStatusText() {
+    if (!FINNHUB_KEY) return 'no Finnhub key';
+    if (_fhDiag.errAt > _fhDiag.okAt) return `Finnhub ${_fhDiag.err}`;
+    return _fhDiag.okAt ? 'Finnhub ✓' : '';
+  }
   async function fetchFinnhubQuote(symbol) {
     if (!FINNHUB_KEY || !symbol) return null;
     const hit = _fhCache[symbol];
@@ -2618,11 +2626,12 @@
       const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 8000);
       const resp = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_KEY}`,
                                { cache: 'no-store', signal: ac.signal }).finally(() => clearTimeout(t));
-      if (resp.status === 429) { _fhBlockedUntil = Date.now() + 60000; return null; }
-      if (!resp.ok) return null;
+      if (resp.status === 429) { _fhBlockedUntil = Date.now() + 60000; Object.assign(_fhDiag, { err: '429', errAt: Date.now() }); return null; }
+      if (!resp.ok) { Object.assign(_fhDiag, { err: String(resp.status), errAt: Date.now() }); return null; }
       const d = await resp.json();
       // Unknown symbol comes back as all zeros.
       if (!(d?.c > 0)) return null;
+      _fhDiag.okAt = Date.now();
       // Same shape as the Yahoo chart fallback (fetchTickerChart): regular-session price and
       // previous close only, so day % and PRE/AH handling follow the existing code paths.
       const q = normaliseQuote({ regularMarketPrice: d.c, regularMarketPreviousClose: d.pc > 0 ? d.pc : null,
@@ -2630,7 +2639,7 @@
       q._src = 'finnhub';
       _fhCache[symbol] = { at: Date.now(), q };
       return q;
-    } catch { return null; }
+    } catch (e) { Object.assign(_fhDiag, { err: e?.name === 'AbortError' ? 'timeout' : 'offline', errAt: Date.now() }); return null; }
     finally { _fhActive--; }
   }
   // Quotes for symbols the earlier sources missed. Away from home Finnhub goes before Yahoo
@@ -3479,7 +3488,13 @@
 
     if (hasDayChange) pushIntradaySnap(totalDayChange);
 
-    setStatus('ok', `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+    {
+      const hhmm = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+      const snapStale = Date.now() - (parseInt(document.body.dataset.syncTs || '0') || 0) > 10 * 60 * 1000;
+      const fh = snapStale && !HOME_MODE ? finnhubStatusText() : '';
+      setStatus(fh && fh !== 'Finnhub ✓' ? 'error' : 'ok', fh ? `${hhmm} · ${fh}` : `Updated ${hhmm}`);
+      window._lastRefreshAt = Date.now();
+    }
     savePriceCache();
     // Only call fetchBenchmark() as fallback when desktop hasn't synced SPY data
     if (_syncedAlphaPicksSpyIrrRate == null || _syncedAlphaPicksSpySimRet == null) fetchBenchmark();
@@ -3497,6 +3512,16 @@
     if (window._autoRefreshTimer) clearTimeout(window._autoRefreshTimer);
     window._autoRefreshTimer = setTimeout(syncAndRefresh, _interval);
   }
+
+  // Phone browsers freeze background tabs, so the 10-60 min auto-refresh timer can sit unfired
+  // for hours; coming back to the tab then showed the old render. Refresh on return if the last
+  // refresh is over 2 min old (2026-12-08).
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - (window._lastRefreshAt || 0) < 2 * 60 * 1000) return;
+    if (refreshBtn && refreshBtn.disabled) return;   // a refresh is already running
+    syncAndRefresh();
+  });
 
   // ── Sync + refresh wrapper ────────────────────────────────────────────────
   // Called by refresh button, pull-to-refresh, and auto-schedule.
