@@ -3034,9 +3034,55 @@
     const isExt = session !== 'REGULAR';
     const qMap = {};
 
+    const _engFresh = _snapIsEngine && (Date.now() - (parseInt(document.body.dataset.syncTs || '0') || 0)) < 10 * 60 * 1000;
+    const patchPos = positions => positions.map(pos => {
+      // A fresh engine snapshot wins (price, day % and session tag), as on the Alpha Picks cards.
+      if (_engFresh) return pos;
+      const q = qMap[pos.symbol];
+      if (!q) return pos;
+      // postMarketPrice checked on field presence alone (not gated to isPost) so the frozen
+      // last trade keeps showing through CLOSED and the early-PRE gap -- matches fetchPrices.
+      const price    = q.isPre && q.preMarketPrice != null ? q.preMarketPrice
+                     : q.postMarketPrice != null ? q.postMarketPrice
+                     : q.regularMarketPrice;
+      const priceTag = q.isPre && q.preMarketPrice != null ? _preTag()
+                     : q.postMarketPrice != null ? 'AH' : null;
+      if (!price) return pos;
+      const mktVal = price * (pos.shares || 0);
+      const isExtHours = (q.isPre && q.preMarketPrice != null) || (q.postMarketPrice != null);
+      // After-hours price vs the PREVIOUS close (the whole day plus AH), as desktop's fetchPrices
+      // does; _freshRef is now only set in PRE (2026-10-31).
+      const ref        = q._freshRef ?? (q.postMarketPrice != null ? (q.regularMarketPreviousClose ?? q.regularMarketPrice) : q.regularMarketPrice);
+      // Gated on isExt (any non-REGULAR session), not isExtHours (a confirmed real tick) --
+      // ported from desktop commit b4485e3: a ticker with NO genuine extended print at all
+      // used to fall all the way through to q.regularMarketChangePercent, the raw provider's
+      // own regular-session % change -- exactly as session-behind as the fallback above.
+      const dayPct     = isExt && ref ? (price - ref) / ref * 100 : q.regularMarketChangePercent;
+      return { ...pos, currentPrice: price, mktVal, dayPct, priceTag };
+    });
+    const renderDataset = ({ data, listId, barId }) => {
+      if (!data?.positions?.length) return;
+      const patched = patchPos(data.positions);
+      renderAccountCards(listId, barId, patched, data.irrRate, data.spyIrrRate, data.spySimRet, data.benchIrrRate, data.benchSimRet, !!data.hasClosedPositions, data.closedInvested || 0);
+    };
+
     // Schwab Market Data primary (HOME_MODE only, one call, same OAuth token as positions).
     Object.assign(qMap, await fetchSchwabQuotesBatched(tickers));
-    if (!HOME_MODE) await fetchFinnhubInto(qMap, tickers);
+    // Away: one tab at a time, each drawn as soon as its own quotes are in (2026-12-11). Finnhub's
+    // free 60/min can't cover all ~62 symbols at once, so with a single fetch-then-render the
+    // Brokerage/Retirement/QG&I cards kept the stale snapshot's PRE prices for over a minute after
+    // the Alpha Picks tab (fetched first) had gone live. Small tabs first.
+    if (!HOME_MODE) {
+      for (const ds of datasets) {
+        const syms = [...new Set((ds.data?.positions || []).filter(p => !p.hgi && p.symbol).map(p => p.symbol))];
+        // In chunks, so a tab that hits the per-minute cap mid-way still shows what has arrived.
+        for (let i = 0; i < syms.length; i += 8) {
+          const chunk = syms.slice(i, i + 8);
+          await fetchFinnhubInto(qMap, chunk);
+          if (chunk.some(t => qMap[t])) renderDataset(ds);
+        }
+      }
+    }
 
     // Yahoo fallback for anything Schwab missed (or away mode). Yahoo's v7 batch quote endpoint
     // requires auth (401 as of 2026-07-27) so it's skipped entirely rather than wasting a round
@@ -3091,38 +3137,8 @@
       }
     }
 
-    const _engFresh = _snapIsEngine && (Date.now() - (parseInt(document.body.dataset.syncTs || '0') || 0)) < 10 * 60 * 1000;
-    const patchPos = positions => positions.map(pos => {
-      // A fresh engine snapshot wins (price, day % and session tag), as on the Alpha Picks cards.
-      if (_engFresh) return pos;
-      const q = qMap[pos.symbol];
-      if (!q) return pos;
-      // postMarketPrice checked on field presence alone (not gated to isPost) so the frozen
-      // last trade keeps showing through CLOSED and the early-PRE gap -- matches fetchPrices.
-      const price    = q.isPre && q.preMarketPrice != null ? q.preMarketPrice
-                     : q.postMarketPrice != null ? q.postMarketPrice
-                     : q.regularMarketPrice;
-      const priceTag = q.isPre && q.preMarketPrice != null ? _preTag()
-                     : q.postMarketPrice != null ? 'AH' : null;
-      if (!price) return pos;
-      const mktVal = price * (pos.shares || 0);
-      const isExtHours = (q.isPre && q.preMarketPrice != null) || (q.postMarketPrice != null);
-      // After-hours price vs the PREVIOUS close (the whole day plus AH), as desktop's fetchPrices
-      // does; _freshRef is now only set in PRE (2026-10-31).
-      const ref        = q._freshRef ?? (q.postMarketPrice != null ? (q.regularMarketPreviousClose ?? q.regularMarketPrice) : q.regularMarketPrice);
-      // Gated on isExt (any non-REGULAR session), not isExtHours (a confirmed real tick) --
-      // ported from desktop commit b4485e3: a ticker with NO genuine extended print at all
-      // used to fall all the way through to q.regularMarketChangePercent, the raw provider's
-      // own regular-session % change -- exactly as session-behind as the fallback above.
-      const dayPct     = isExt && ref ? (price - ref) / ref * 100 : q.regularMarketChangePercent;
-      return { ...pos, currentPrice: price, mktVal, dayPct, priceTag };
-    });
 
-    datasets.forEach(({ data, listId, barId }) => {
-      if (!data?.positions?.length) return;
-      const patched = patchPos(data.positions);
-      renderAccountCards(listId, barId, patched, data.irrRate, data.spyIrrRate, data.spySimRet, data.benchIrrRate, data.benchSimRet, !!data.hasClosedPositions, data.closedInvested || 0);
-    });
+    datasets.forEach(renderDataset);
   }
 
   async function fetchPrices() {
